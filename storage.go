@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -58,8 +59,12 @@ type mapping struct {
 }
 
 func (m mapping) same(other mapping) bool {
+	localMatches := m.Local == other.Local
+	if runtime.GOOS != "darwin" {
+		localMatches = strings.EqualFold(m.Local, other.Local)
+	}
 	return m.Account == other.Account && m.Bucket == other.Bucket &&
-		m.Key == other.Key && m.Folder == other.Folder && strings.EqualFold(m.Local, other.Local)
+		m.Key == other.Key && m.Folder == other.Folder && localMatches
 }
 
 func (m mapping) remoteLabel() string {

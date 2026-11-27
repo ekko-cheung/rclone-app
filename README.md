@@ -1,17 +1,33 @@
 # R2 配置同步
 
-在 Windows 上通过 rclone 手动上传或下载 Cloudflare R2 上的配置文件和文件夹。
+在 macOS 和 Windows 上通过 rclone 手动上传或下载 Cloudflare R2 上的配置文件和文件夹。
 
 ## 启动
 
+使用 Go 1.27.3 或更高版本构建。
+
+### macOS
+
+运行 `brew install rclone`，或从 [rclone 官网](https://rclone.org/downloads/) 下载与 Mac 架构匹配的版本。从 Finder 启动时，应用会查找 PATH 和 Apple silicon、Intel Mac 上的 Homebrew 默认安装位置。也可以在「连接设置」中选择解压后的 `rclone` 文件，点击「保存 rclone 设置」。
+
+在 Mac 上打包当前架构的应用并打开。
+
+```sh
+go tool mygo build -skip-dmg
+open "dist/darwin-$(go env GOARCH)/R2 Config Sync.app"
+```
+
+运行 `go tool mygo build -skip-dmg -platform darwin/universal` 可生成同时支持 Apple silicon 和 Intel 的应用，输出位于 `dist/darwin-universal/`。去掉 `-skip-dmg` 可同时生成磁盘映像。
+
+### Windows
+
 从 [rclone 官网](https://rclone.org/downloads/) 下载 Windows 版。把 rclone 加到 PATH，或在应用的「连接设置」中选择 `rclone.exe`，点击「保存 rclone 设置」。
 
-使用 Go 1.27.3 或更高版本构建。生成的程序位于 `build\r2-config-sync.exe`。
+使用 MyGo 构建带应用图标的程序。
 
 ```powershell
-$env:CGO_ENABLED = '0'
-go build -ldflags '-H=windowsgui' -o build/r2-config-sync.exe .
-.\build\r2-config-sync.exe
+go tool mygo build -skip-installer
+& ".\dist\windows-$(go env GOARCH)\R2 Config Sync.exe"
 ```
 
 ## 使用
@@ -22,9 +38,23 @@ go build -ldflags '-H=windowsgui' -o build/r2-config-sync.exe .
 
 在 Bucket 的任意目录点击「新建文件夹」并输入名称，可以创建空文件夹。点击「上传单个文件…」选择本地文件，再点击「上传」，即可将该文件按原名上传到当前远端目录。
 
-凭据保存于 Windows 凭据管理器，快捷关系和 rclone 程序路径保存在 `%APPDATA%\R2 Config Sync\settings.json`。
+| 平台 | R2 凭据 | 快捷关系和 rclone 程序路径 |
+| --- | --- | --- |
+| macOS | 登录钥匙串 | `~/Library/Application Support/R2 Config Sync/settings.json` |
+| Windows | Windows 凭据管理器 | `%APPDATA%\R2 Config Sync\settings.json` |
 
 ## 验证
+
+### macOS
+
+```sh
+CGO_ENABLED=0 go test ./...
+go tool mygo vet .
+# 可选，使用 rclone 启动本机 S3 服务测试真实子进程传输。
+R2SYNC_TEST_RCLONE="$(command -v rclone)" go test -run TestRcloneWithLocalS3 -v
+```
+
+### Windows
 
 ```powershell
 $env:CGO_ENABLED = '0'

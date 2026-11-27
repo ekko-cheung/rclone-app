@@ -6,6 +6,7 @@ import (
 	"log"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -241,11 +242,11 @@ func (a *app) saveExecutable() {
 	if s.Executable != "" {
 		var err error
 		s.Executable, err = localPath(s.Executable)
-		if err == nil && !strings.EqualFold(filepath.Ext(s.Executable), ".exe") {
+		if err == nil && runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(s.Executable), ".exe") {
 			err = errors.New("请选择扩展名为 .exe 的文件")
 		}
 		if err != nil {
-			a.status("请选择 rclone.exe", err)
+			a.status("请选择 "+rcloneExecutableName, err)
 			return
 		}
 	}

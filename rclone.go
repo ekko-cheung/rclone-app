@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -200,7 +201,8 @@ func checkLocalPath(path string, folder, source bool) error {
 			}
 		} else {
 			wantDirectory := folder || current != path
-			if wantDirectory && !info.IsDir() || !wantDirectory && !info.Mode().IsRegular() {
+			if wantDirectory && !info.IsDir() && !isSystemDirectoryAlias(current, info) ||
+				!wantDirectory && !info.Mode().IsRegular() {
 				return fmt.Errorf("本地路径类型不匹配：%s", current)
 			}
 		}
@@ -210,14 +212,41 @@ func checkLocalPath(path string, folder, source bool) error {
 	}
 }
 
-func (r rcloneClient) run(ctx context.Context, args ...string) ([]byte, error) {
-	name := r.executable
-	if name == "" {
-		name = "rclone"
+func isSystemDirectoryAlias(path string, info os.FileInfo) bool {
+	if runtime.GOOS != "darwin" || info.Mode()&os.ModeSymlink == 0 {
+		return false
 	}
-	bin, err := exec.LookPath(name)
+	// macOS exposes these directories from /private through root-level symlinks.
+	switch path {
+	case "/etc", "/tmp", "/var":
+		target, err := os.Readlink(path)
+		return err == nil && (target == "private"+path || target == "/private"+path)
+	default:
+		return false
+	}
+}
+
+func findRclone(executable string) (string, error) {
+	if executable != "" {
+		return exec.LookPath(executable)
+	}
+	bin, err := exec.LookPath("rclone")
+	if err == nil || runtime.GOOS != "darwin" {
+		return bin, err
+	}
+	// Finder launches apps without the shell's Homebrew PATH.
+	for _, candidate := range []string{"/opt/homebrew/bin/rclone", "/usr/local/bin/rclone"} {
+		if bin, err := exec.LookPath(candidate); err == nil {
+			return bin, nil
+		}
+	}
+	return "", err
+}
+
+func (r rcloneClient) run(ctx context.Context, args ...string) ([]byte, error) {
+	bin, err := findRclone(r.executable)
 	if err != nil {
-		return nil, errors.New("找不到 rclone，请安装并加入 PATH，或在设置中选择 rclone.exe")
+		return nil, fmt.Errorf("无法运行 %s，请检查安装位置或在连接设置中重新选择：%w", rcloneExecutableName, err)
 	}
 	cmd := exec.CommandContext(ctx, bin, append([]string{"--config", nullConfig()}, args...)...)
 	hideConsole(cmd)

@@ -3,6 +3,7 @@ package main
 import (
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -275,7 +276,7 @@ func (a *app) settingsView(c *ui.Context) {
 					c.Key("rclone-executable")
 					ui.TextInput(c, &a.executable).Label("rclone 可执行文件").Placeholder("留空时从 PATH 查找 rclone").
 						Grow(1).MinWidth(0).Disabled(a.busy)
-					ui.Button(c, "选择 rclone.exe…").Disabled(a.busy).OnClick(a.chooseExecutable)
+					ui.Button(c, "选择 "+rcloneExecutableName+"…").Disabled(a.busy).OnClick(a.chooseExecutable)
 				})
 				ui.Row(c).Gap(8).Children(func() {
 					ui.Button(c, "保存 rclone 设置").Disabled(a.busy || a.stateErr != nil).OnClick(a.saveExecutable)
@@ -296,10 +297,13 @@ func (a *app) settingsField(c *ui.Context, label string, value *string, password
 }
 
 func (a *app) chooseExecutable() {
-	chosen, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: a.window, Title: "选择 rclone.exe", DefaultPath: a.executable,
-		Filters: []mygo.FileFilter{{Name: "Windows 可执行文件", Extensions: []string{"exe"}}},
-	})
+	opts := mygo.OpenDialogOptions{
+		Parent: a.window, Title: "选择 " + rcloneExecutableName, DefaultPath: a.executable,
+	}
+	if runtime.GOOS == "windows" {
+		opts.Filters = []mygo.FileFilter{{Name: "Windows 可执行文件", Extensions: []string{"exe"}}}
+	}
+	chosen, err := mygo.Dialog.Open(opts)
 	if err != nil {
 		a.status("无法打开 rclone 选择器", err)
 	} else if len(chosen) > 0 {

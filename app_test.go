@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -68,6 +69,51 @@ func TestRejectLocalPathTypeMismatch(t *testing.T) {
 				t.Fatalf("checkLocalPath: %v", err)
 			}
 		})
+	}
+}
+
+func TestMacOSLocalPaths(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS system directory aliases")
+	}
+	for _, dir := range []string{"/tmp", "/var", "/etc"} {
+		if err := checkLocalPath(dir, true, true); err != nil {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "alias")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLocalPath(filepath.Join(link, "new.ini"), false, false); err == nil {
+		t.Fatal("accepted a download path through a user-created symlink")
+	}
+	first := mapping{Local: filepath.Join(dir, "config.ini")}
+	second := mapping{Local: filepath.Join(dir, "Config.ini")}
+	if first.same(second) {
+		t.Fatal("case-distinct paths can refer to different files on macOS")
+	}
+}
+
+func TestMacOSFindRclone(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS executable lookup")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "rclone")
+	if err := os.Symlink("/usr/bin/true", bin); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, configured := range []string{"", bin} {
+		got, err := findRclone(configured)
+		if err != nil || got != bin {
+			t.Errorf("findRclone(%q) = %q, %v; want %q", configured, got, err, bin)
+		}
+	}
+	if _, err := findRclone(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("an invalid configured executable fell back to PATH")
 	}
 }
 
