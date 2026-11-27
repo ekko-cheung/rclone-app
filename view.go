@@ -14,22 +14,11 @@ import (
 func (a *app) view(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Padding(22).Gap(16).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(14).Children(func() {
-			ui.Text(c, "R2 配置同步").FontSize(24).Bold().Grow(1)
-			c.Key("tabs")
-			ui.Tabs(c, &a.tab, "快捷列表", "新建同步", "连接设置").Disabled(a.busy)
-		})
-		ui.Divider(c)
-		ui.Column(c).Key(a.tab).Grow(1).MinHeight(0).Children(func() {
-			switch a.tab {
-			case savedTab:
-				a.savedView(c)
-			case browseTab:
-				a.browseView(c)
-			case settingsTab:
-				a.settingsView(c)
-			}
-		})
+		if a.textMerge != nil {
+			a.textMergeView(c)
+		} else {
+			a.syncView(c)
+		}
 		if a.message != "" {
 			color := t.TextMuted
 			if a.failure {
@@ -46,6 +35,63 @@ func (a *app) view(c *ui.Context) {
 	})
 }
 
+func (a *app) syncView(c *ui.Context) {
+	ui.Row(c).AlignItems(ui.Center).Gap(14).Children(func() {
+		ui.Text(c, "R2 配置同步").FontSize(24).Bold().Grow(1)
+		c.Key("tabs")
+		ui.Tabs(c, &a.tab, "快捷列表", "新建同步", "连接设置").Disabled(a.busy)
+	})
+	ui.Divider(c)
+	ui.Column(c).Key(a.tab).Grow(1).MinHeight(0).Children(func() {
+		switch a.tab {
+		case savedTab:
+			a.savedView(c)
+		case browseTab:
+			a.browseView(c)
+		case settingsTab:
+			a.settingsView(c)
+		}
+	})
+}
+
+func (a *app) textMergeView(c *ui.Context) {
+	edit := a.textMerge
+	sourceLabel, targetLabel, targetPath := "远端源文件", "本地目标的合并结果", edit.mapping.Local
+	if edit.direction == upload {
+		sourceLabel, targetLabel, targetPath = "本地源文件", "远端目标的合并结果", edit.mapping.remoteLabel()
+	}
+	ui.Column(c).Key("text-merge").Grow(1).MinHeight(0).Gap(12).Children(func() {
+		ui.Text(c, "合并文本 · "+string(edit.direction)).FontSize(22).Bold()
+		ui.Text(c, targetPath).Ellipsis("…").Tooltip(targetPath).TextColor(c.Theme().TextMuted)
+		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Gap(12).Children(func() {
+			ui.Column(c).Key("source").Grow(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
+				ui.Text(c, sourceLabel).Bold()
+				ui.TextArea(c, &edit.source).Label(sourceLabel).ReadOnly(true).Grow(1).MinHeight(0)
+			})
+			ui.Column(c).Key("result").Grow(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
+				ui.Text(c, targetLabel).Bold()
+				ui.TextArea(c, &edit.result).Label("编辑" + targetLabel).ReadOnly(a.busy).
+					MaxLength(maxTextMergeBytes).Grow(1).MinHeight(0)
+			})
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Button(c, "追加源文本").Disabled(a.busy || edit.source == "").OnClick(func() {
+				if err := edit.appendSource(); err != nil {
+					a.status("无法追加源文本", err)
+				} else {
+					a.status("", nil)
+				}
+			})
+			ui.Box(c).Grow(1)
+			ui.Button(c, "取消").Disabled(a.busy).OnClick(func() {
+				a.textMerge = nil
+				a.status("", nil)
+			})
+			ui.PrimaryButton(c, "确认写入目标").Disabled(a.busy).OnClick(a.applyTextMerge)
+		})
+	})
+}
+
 func (a *app) savedView(c *ui.Context) {
 	if len(a.state.Mappings) == 0 {
 		ui.Column(c).Gap(12).AlignItems(ui.Start).Padding(0, 16).Children(func() {
@@ -56,7 +102,11 @@ func (a *app) savedView(c *ui.Context) {
 		return
 	}
 	ui.List(c, &a.savedRows, len(a.state.Mappings)).Grow(1).MinHeight(0).
-		ItemKey(func(i int) any { return a.state.Mappings[i] }).
+		ItemKey(func(i int) any {
+			m := a.state.Mappings[i]
+			m.Mode = overwrite
+			return m
+		}).
 		Rows(func(row ui.ListRow) {
 			c := row.Context
 			m := a.state.Mappings[row.Index]
@@ -71,6 +121,16 @@ func (a *app) savedView(c *ui.Context) {
 							ui.Text(c, "请切换到这条记录对应的 R2 账户").TextColor(c.Theme().TextMuted).FontSize(12)
 						}
 					})
+					if !m.Folder {
+						ui.MenuButton(c, m.Mode.label(), func(menu *ui.Menu) {
+							for i, label := range mergeModeLabels {
+								mode := mergeMode(i)
+								if menu.Item(label).Radio(mode == m.Mode).Chosen() {
+									a.setSavedMergeMode(m, mode)
+								}
+							}
+						}).Tooltip("切换同步方式").Disabled(a.busy || a.stateErr != nil)
+					}
 					ui.Button(c, "下载").Disabled(a.busy || unavailable).OnClick(func() { a.transfer(m, download, false) })
 					ui.Button(c, "上传").Disabled(a.busy || unavailable).OnClick(func() { a.transfer(m, upload, false) })
 					ui.Button(c, "移除").Disabled(a.busy || a.stateErr != nil).OnClick(func() { a.changeSaved(m, true) })
@@ -205,7 +265,13 @@ func (a *app) transferForm(c *ui.Context) {
 			}
 			ui.Button(c, "保存到列表").Disabled(a.busy || a.stateErr != nil || !a.canSave()).
 				OnClick(func() { a.changeSaved(a.selection, false) })
-			ui.Text(c, "源端覆盖同名文件").TextColor(t.TextMuted).FontSize(12)
+			if m.Folder {
+				ui.Text(c, "源端覆盖同名文件").TextColor(t.TextMuted).FontSize(12)
+			} else {
+				c.Key("merge-content")
+				ui.Segmented(c, (*int)(&a.selection.Mode), mergeModeLabels...).Disabled(a.busy).
+					Label("同步方式")
+			}
 		})
 	})
 }

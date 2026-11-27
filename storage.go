@@ -51,11 +51,28 @@ type savedState struct {
 }
 
 type mapping struct {
-	Account string `json:"account"`
-	Bucket  string `json:"bucket"`
-	Key     string `json:"key"`
-	Folder  bool   `json:"folder"`
-	Local   string `json:"local"`
+	Account string    `json:"account"`
+	Bucket  string    `json:"bucket"`
+	Key     string    `json:"key"`
+	Folder  bool      `json:"folder"`
+	Local   string    `json:"local"`
+	Mode    mergeMode `json:"merge_mode,omitempty"`
+}
+
+func (m *mapping) UnmarshalJSON(data []byte) error {
+	type plainMapping mapping
+	var saved struct {
+		plainMapping
+		LegacyMerge bool `json:"merge"`
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return err
+	}
+	*m = mapping(saved.plainMapping)
+	if m.Mode == overwrite && saved.LegacyMerge {
+		m.Mode = mergeJSONMode
+	}
+	return nil
 }
 
 func (m mapping) same(other mapping) bool {

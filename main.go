@@ -68,6 +68,7 @@ type app struct {
 	browser    browser
 	selection  mapping
 	lastOK     *mapping
+	textMerge  *textMergeDraft
 }
 
 func main() {
@@ -357,28 +358,67 @@ func (a *app) transfer(m mapping, d direction, draft bool) {
 		a.lastOK = nil
 	}
 	client := a.client()
-	startAction(a, "正在"+string(d)+" · "+m.remoteLabel(), func(ctx context.Context) error {
+	action := string(d)
+	if m.Mode == mergeTextMode {
+		startJob(a, "正在读取文本 · "+m.remoteLabel(), func(ctx context.Context) (textMergeDraft, error) {
+			return client.prepareTextMerge(ctx, m, d, draft)
+		}, func(edit textMergeDraft, err error) {
+			if err != nil {
+				a.status("无法准备文本合并", err)
+				return
+			}
+			a.textMerge = &edit
+			a.status("", nil)
+		})
+		return
+	}
+	if m.Mode == mergeJSONMode {
+		action = "合并" + action
+	}
+	startAction(a, "正在"+action+" · "+m.remoteLabel(), func(ctx context.Context) error {
 		return client.transfer(ctx, m, d)
 	}, func(err error) {
-		if err != nil {
-			a.status(string(d)+"失败", err)
-			return
-		}
-		if draft {
-			a.lastOK = &m
-			if d == upload && !m.Folder {
-				name := path.Base(m.Key)
-				if m.Bucket == a.browser.bucket && m.Key == a.browser.childKey(name) {
-					a.browser.addEntry(remoteEntry{Name: name})
-				}
-			}
-		}
-		a.status(string(d)+"完成 · "+m.remoteLabel(), nil)
+		a.finishTransfer(m, d, draft, action, err)
 	})
 }
 
+func (a *app) applyTextMerge() {
+	if a.textMerge == nil || a.busy {
+		return
+	}
+	edit := *a.textMerge
+	client := a.client()
+	action := "合并" + string(edit.direction)
+	startAction(a, "正在"+action+" · "+edit.mapping.remoteLabel(), func(ctx context.Context) error {
+		return client.applyTextMerge(ctx, edit)
+	}, func(err error) {
+		if err == nil {
+			a.textMerge = nil
+		}
+		a.finishTransfer(edit.mapping, edit.direction, edit.fromNew, action, err)
+	})
+}
+
+func (a *app) finishTransfer(m mapping, d direction, draft bool, action string, err error) {
+	if err != nil {
+		a.status(action+"失败", err)
+		return
+	}
+	if draft {
+		a.lastOK = &m
+		if d == upload && !m.Folder {
+			name := path.Base(m.Key)
+			if m.Bucket == a.browser.bucket && m.Key == a.browser.childKey(name) {
+				a.browser.addEntry(remoteEntry{Name: name})
+			}
+		}
+	}
+	a.status(action+"完成 · "+m.remoteLabel(), nil)
+}
+
 func (a *app) canSave() bool {
-	return a.lastOK != nil && a.selection.same(*a.lastOK) && !slices.ContainsFunc(a.state.Mappings, a.selection.same)
+	return a.lastOK != nil && a.selection.Mode == a.lastOK.Mode && a.selection.same(*a.lastOK) &&
+		!slices.ContainsFunc(a.state.Mappings, a.selection.same)
 }
 
 func (a *app) changeSaved(m mapping, remove bool) {
@@ -393,6 +433,21 @@ func (a *app) changeSaved(m mapping, remove bool) {
 	} else {
 		return
 	}
+	a.saveMappings(s, message, !remove)
+}
+
+func (a *app) setSavedMergeMode(m mapping, mode mergeMode) {
+	s := a.state
+	i := slices.IndexFunc(s.Mappings, m.same)
+	if i < 0 || m.Folder || s.Mappings[i].Mode == mode {
+		return
+	}
+	s.Mappings = slices.Clone(s.Mappings)
+	s.Mappings[i].Mode = mode
+	a.saveMappings(s, "同步方式已更新", false)
+}
+
+func (a *app) saveMappings(s savedState, message string, showSaved bool) {
 	if a.stateErr != nil {
 		a.status("无法修改快捷列表", a.stateErr)
 		return
@@ -406,7 +461,7 @@ func (a *app) changeSaved(m mapping, remove bool) {
 			return
 		}
 		a.state = s
-		if !remove {
+		if showSaved {
 			a.tab = savedTab
 		}
 		a.status(message, nil)

@@ -51,6 +51,11 @@ func TestRcloneWithLocalS3(t *testing.T) {
 	}
 	writeConfig(t, filepath.Join(bucket, "editor", "nested", "config.ini"), "remote")
 	writeConfig(t, filepath.Join(bucket, "editor", "remote-only"), "keep")
+	const mergeName = "合并 + 配置.json"
+	mergeRemote := filepath.Join(bucket, "editor", mergeName)
+	writeConfig(t, mergeRemote, `{"editor":{"remote":2}}`)
+	textRemote := filepath.Join(bucket, "editor", "prefs.ini")
+	writeConfig(t, textRemote, "dark=true\r\n")
 
 	endpoint := startS3(t, bin, root)
 	t.Setenv(testEndpointEnv, endpoint)
@@ -59,7 +64,7 @@ func TestRcloneWithLocalS3(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := connection{Account: strings.Repeat("a", 32), KeyID: "testkey", Secret: "testsecret"}
-	client := rcloneClient{executable: self, connection: cfg}
+	client := rcloneClient{executable: self, connection: cfg, endpoint: endpoint}
 	buckets, err := client.list(ctx, "", "")
 	if err != nil || !slices.Contains(buckets, remoteEntry{Name: "configs", IsDir: true}) {
 		t.Fatalf("list buckets: %v, %v", buckets, err)
@@ -142,6 +147,69 @@ func TestRcloneWithLocalS3(t *testing.T) {
 		t.Fatalf("single-file upload resulted in: %v, %v", entries, err)
 	}
 	assertConfig(t, filepath.Join(bucket, "editor", name, "新增配置.ini"), "one file")
+
+	merge := mapping{
+		Account: cfg.Account, Bucket: "configs", Key: "editor/" + mergeName,
+		Local: filepath.Join(local, "merge.json"), Mode: mergeJSONMode,
+	}
+	writeConfig(t, merge.Local, `{"editor":{"local":1}}`)
+	newKey := merge
+	newKey.Key = "editor/merge-new.json"
+	if err := client.transfer(ctx, newKey, upload); err != nil {
+		t.Fatalf("merge upload to new key: %v", err)
+	}
+	assertConfig(t, filepath.Join(bucket, filepath.FromSlash(newKey.Key)), `{"editor":{"local":1}}`)
+	if err := client.transfer(ctx, merge, upload); err != nil {
+		t.Fatalf("merge upload: %v", err)
+	}
+	assertConfig(t, mergeRemote, "{\n  \"editor\": {\n    \"local\": 1,\n    \"remote\": 2\n  }\n}\n")
+	assertConfig(t, merge.Local, `{"editor":{"local":1}}`)
+	if err := client.transfer(ctx, merge, download); err != nil {
+		t.Fatalf("merge download: %v", err)
+	}
+	assertConfig(t, merge.Local, "{\n  \"editor\": {\n    \"local\": 1,\n    \"remote\": 2\n  }\n}\n")
+	writeConfig(t, merge.Local, `{"editor":{"local":3}}`)
+	if err := client.transfer(ctx, merge, upload); err == nil {
+		t.Fatal("conflicting merge upload succeeded")
+	}
+	if err := client.transfer(ctx, merge, download); err == nil {
+		t.Fatal("conflicting merge download succeeded")
+	}
+	assertConfig(t, merge.Local, `{"editor":{"local":3}}`)
+	assertConfig(t, mergeRemote, "{\n  \"editor\": {\n    \"local\": 1,\n    \"remote\": 2\n  }\n}\n")
+
+	text := mapping{
+		Account: cfg.Account, Bucket: "configs", Key: "editor/prefs.ini",
+		Local: filepath.Join(local, "prefs.ini"), Mode: mergeTextMode,
+	}
+	writeConfig(t, text.Local, "font=mono\n")
+	edit, err := client.prepareTextMerge(ctx, text, upload, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit.source != "font=mono\n" || edit.result != "dark=true\n" {
+		t.Fatalf("unexpected text preview: source %q, result %q", edit.source, edit.result)
+	}
+	assertConfig(t, textRemote, "dark=true\r\n")
+	if err := edit.appendSource(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.applyTextMerge(ctx, edit); err != nil {
+		t.Fatal(err)
+	}
+	assertConfig(t, textRemote, "dark=true\r\nfont=mono\r\n")
+	assertConfig(t, text.Local, "font=mono\n")
+
+	edit, err = client.prepareTextMerge(ctx, text, download, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit.result += "dark=true\n"
+	if err := client.applyTextMerge(ctx, edit); err != nil {
+		t.Fatal(err)
+	}
+	assertConfig(t, text.Local, "font=mono\ndark=true\n")
+	assertConfig(t, textRemote, "dark=true\r\nfont=mono\r\n")
 }
 
 func startS3(t *testing.T, bin, root string) string {

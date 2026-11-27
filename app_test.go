@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,16 @@ import (
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestLegacyJSONMergeMode(t *testing.T) {
+	var m mapping
+	if err := json.Unmarshal([]byte(`{"bucket":"configs","key":"settings.json","merge":true}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Mode != mergeJSONMode || m.Bucket != "configs" || m.Key != "settings.json" {
+		t.Fatalf("legacy mapping = %+v", m)
+	}
+}
 
 func TestStateRoundTripAndSaveEligibility(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
@@ -27,6 +38,15 @@ func TestStateRoundTripAndSaveEligibility(t *testing.T) {
 		t.Fatal("changing the path must require another successful transfer")
 	}
 	a.selection = m
+	a.selection.Mode = mergeJSONMode
+	if a.canSave() {
+		t.Fatal("changing the transfer mode must require another successful transfer")
+	}
+	merged := a.selection
+	a.lastOK = &merged
+	if !a.canSave() {
+		t.Fatal("successful merge should make the mapping savable")
+	}
 	a.state.Mappings = []mapping{m}
 	if a.canSave() {
 		t.Fatal("a duplicate mapping should not be savable")
@@ -35,6 +55,7 @@ func TestStateRoundTripAndSaveEligibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := a.state
+	want.Mappings = []mapping{a.selection}
 	want.Executable = filepath.Join(t.TempDir(), "rclone.exe")
 	if err := saveState(file, want); err != nil {
 		t.Fatal(err)
@@ -157,12 +178,22 @@ func TestBrowserSelectionAndTabs(t *testing.T) {
 	if _, visible := tester.Find("指定新文件…"); !visible {
 		t.Fatal("single-file path picker not visible")
 	}
+	if err := tester.Click("合并 JSON"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if a.selection.Mode != mergeJSONMode {
+		t.Fatal("single-file merge mode was not selected")
+	}
 	if err := tester.Click("选当前文件夹"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
 	if !a.selection.Folder || a.selection.Key != "editor" {
 		t.Fatalf("wrong folder selection: %+v", a.selection)
+	}
+	if _, visible := tester.Find("合并 JSON"); visible || a.selection.Mode != overwrite {
+		t.Fatal("folder selection retained single-file merge mode")
 	}
 	if err := tester.Click("连接设置"); err != nil {
 		t.Fatal(err)
@@ -214,5 +245,33 @@ func TestBranchActionsInBucket(t *testing.T) {
 	}
 	if _, visible := tester.Find("下载"); visible {
 		t.Fatal("download should be available after the remote object exists")
+	}
+}
+
+func TestTextMergeEditor(t *testing.T) {
+	a := app{textMerge: &textMergeDraft{
+		mapping: mapping{Local: "/config.ini"}, direction: download,
+		source: "source=true", result: "target=true",
+	}}
+	tester := ui.NewTester(a.view, 680, 510)
+	if err := tester.Click("追加源文本"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.textMerge.result; got != "target=true\nsource=true" {
+		t.Fatalf("appended result = %q", got)
+	}
+	if err := tester.Click("编辑本地目标的合并结果"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("# comment")
+	if !strings.Contains(a.textMerge.result, "# comment") {
+		t.Fatal("merge result did not retain typed input")
+	}
+	if err := tester.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if a.textMerge != nil || a.busy {
+		t.Fatal("cancel should discard the draft and return to normal browsing")
 	}
 }

@@ -68,6 +68,14 @@ type remoteEntry struct {
 type rcloneClient struct {
 	executable string
 	connection connection
+	endpoint   string
+}
+
+func (r rcloneClient) endpointURL() string {
+	if r.endpoint != "" {
+		return r.endpoint
+	}
+	return "https://" + r.connection.Account + ".r2.cloudflarestorage.com"
 }
 
 func (r rcloneClient) version(ctx context.Context) error {
@@ -139,7 +147,7 @@ const (
 	upload   direction = "上传"
 )
 
-func (r rcloneClient) transfer(ctx context.Context, m mapping, d direction) error {
+func (r rcloneClient) validateTransfer(m mapping, d direction) error {
 	if err := r.connection.validate(); err != nil {
 		return err
 	}
@@ -149,8 +157,19 @@ func (r rcloneClient) transfer(ctx context.Context, m mapping, d direction) erro
 	if !bucketPattern.MatchString(m.Bucket) || !(m.Folder && m.Key == "" || validKey(m.Key)) {
 		return errors.New("无效的 R2 文件或文件夹路径")
 	}
-	if err := checkLocalPath(m.Local, m.Folder, d == upload); err != nil {
+	return checkLocalPath(m.Local, m.Folder, d == upload)
+}
+
+func (r rcloneClient) transfer(ctx context.Context, m mapping, d direction) error {
+	if err := r.validateTransfer(m, d); err != nil {
 		return err
+	}
+	switch m.Mode {
+	case mergeJSONMode:
+		return r.mergeTransfer(ctx, m, d)
+	case overwrite:
+	default:
+		return errors.New("请选择有效的同步方式")
 	}
 
 	remote := remotePath(m.Bucket, m.Key, m.Folder)
@@ -289,7 +308,7 @@ func (r rcloneClient) environment(parent []string) []string {
 		"RCLONE_CONFIG_R2SYNC_PROVIDER=Cloudflare",
 		"RCLONE_CONFIG_R2SYNC_ENV_AUTH=false",
 		"RCLONE_CONFIG_R2SYNC_REGION=auto",
-		"RCLONE_CONFIG_R2SYNC_ENDPOINT=https://"+c.Account+".r2.cloudflarestorage.com",
+		"RCLONE_CONFIG_R2SYNC_ENDPOINT="+r.endpointURL(),
 		"RCLONE_CONFIG_R2SYNC_ACCESS_KEY_ID="+c.KeyID,
 		"RCLONE_CONFIG_R2SYNC_SECRET_ACCESS_KEY="+c.Secret,
 		"RCLONE_CONFIG_R2SYNC_NO_CHECK_BUCKET=true",
