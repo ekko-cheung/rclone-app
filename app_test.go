@@ -1,0 +1,135 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestStateRoundTripAndSaveEligibility(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	m := mapping{Account: strings.Repeat("a", 32), Bucket: "configs", Key: "编辑器/config", Local: filepath.Join(t.TempDir(), "renamed")}
+	a := app{selection: m}
+	if a.canSave() {
+		t.Fatal("new selection must require a successful transfer")
+	}
+	a.lastOK = &m
+	if !a.canSave() {
+		t.Fatal("successful transfer should make the mapping savable")
+	}
+	a.selection.Local += ".changed"
+	if a.canSave() {
+		t.Fatal("changing the path must require another successful transfer")
+	}
+	a.selection = m
+	a.state.Mappings = []mapping{m}
+	if a.canSave() {
+		t.Fatal("a duplicate mapping should not be savable")
+	}
+	if err := saveState(file, a.state); err != nil {
+		t.Fatal(err)
+	}
+	want := a.state
+	want.Executable = filepath.Join(t.TempDir(), "rclone.exe")
+	if err := saveState(file, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadState(file)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("loaded %+v, want %+v (error %v)", got, want, err)
+	}
+}
+
+func TestRejectLocalPathTypeMismatch(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config")
+	if err := os.WriteFile(file, []byte("value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, local    string
+		folder, source bool
+		wantErr        bool
+	}{
+		{"missing download destination", filepath.Join(dir, "new", "config"), false, false, false},
+		{"missing upload source", filepath.Join(dir, "missing"), false, true, true},
+		{"directory as single file", dir, false, false, true},
+		{"file as directory", file, true, false, true},
+		{"regular upload file", file, false, true, false},
+		{"file as parent", filepath.Join(file, "new"), false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkLocalPath(tc.local, tc.folder, tc.source)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkLocalPath: %v", err)
+			}
+		})
+	}
+}
+
+func TestRcloneEnvironment(t *testing.T) {
+	r := rcloneClient{connection: connection{Account: strings.Repeat("a", 32), KeyID: "test-key", Secret: "test-secret"}}
+	got := strings.Join(r.environment([]string{"SystemRoot=preserved", "RcLoNe_DRY_RUN=true"}), "\n")
+	for _, part := range []string{"SystemRoot=preserved", "RCLONE_CONFIG_R2SYNC_TYPE=s3", ".r2.cloudflarestorage.com", "RCLONE_CONFIG_R2SYNC_NO_CHECK_BUCKET=true"} {
+		if !strings.Contains(got, part) {
+			t.Errorf("missing %s", part)
+		}
+	}
+	if strings.Contains(got, "DRY_RUN") {
+		t.Error("inherited rclone transfer flags were passed through")
+	}
+	detail := r.redact("rclone error for test-key with test-secret")
+	if strings.Contains(detail, "test-key") || strings.Contains(detail, "test-secret") {
+		t.Fatal("error retained credentials")
+	}
+	if _, err := (rcloneClient{executable: filepath.Join(t.TempDir(), "missing.exe")}).run(t.Context(), "version"); err == nil {
+		t.Fatal("missing rclone succeeded")
+	}
+}
+
+func TestBrowserSelectionAndTabs(t *testing.T) {
+	a := app{tab: browseTab, r2: connection{Account: strings.Repeat("a", 32)}}
+	a.browser = browser{
+		bucketInput: "configs",
+		bucket:      "configs",
+		prefix:      "editor",
+		entries:     []remoteEntry{{Name: "配置.ini"}},
+		loaded:      true,
+	}
+	tester := ui.NewTester(a.view, 800, 620)
+	if err := tester.Click("选择"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if a.selection.Key != "editor/配置.ini" || a.selection.Folder {
+		t.Fatalf("wrong file selection: %+v", a.selection)
+	}
+	if _, visible := tester.Find("指定新文件…"); !visible {
+		t.Fatal("single-file path picker not visible")
+	}
+	if err := tester.Click("选当前文件夹"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !a.selection.Folder || a.selection.Key != "editor" {
+		t.Fatalf("wrong folder selection: %+v", a.selection)
+	}
+	if err := tester.Click("连接设置"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if _, visible := tester.Find("保存 R2 设置"); !visible {
+		t.Fatal("connection settings not visible")
+	}
+	if err := tester.Click("新建同步"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if _, visible := tester.Find("保存到列表"); !visible {
+		t.Fatal("transfer form not restored")
+	}
+}
