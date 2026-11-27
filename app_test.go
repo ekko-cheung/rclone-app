@@ -133,3 +133,40 @@ func TestBrowserSelectionAndTabs(t *testing.T) {
 		t.Fatal("transfer form not restored")
 	}
 }
+
+func TestBranchActionsInBucket(t *testing.T) {
+	a := app{tab: browseTab, r2: connection{Account: strings.Repeat("a", 32)}}
+	a.browser = browser{bucketInput: "configs", bucket: "configs", prefix: "editor/themes", loaded: true}
+	tester := ui.NewTester(a.view, 680, 510)
+	if _, visible := tester.Find("上传单个文件…"); !visible {
+		t.Fatal("single-file upload button missing from empty folder")
+	}
+	if err := tester.Click("新建文件夹"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if _, visible := tester.Find("新文件夹名称"); !visible {
+		t.Fatal("folder name input not visible")
+	}
+	a.browser.newDir = "../sibling"
+	a.createFolder()
+	if !a.failure || !a.browser.makingDir {
+		t.Fatal("invalid name should leave the form open with an error")
+	}
+	if err := tester.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	local := filepath.Join(t.TempDir(), "单个 文件.ini")
+	a.selectLocalUpload(local)
+	tester.Frame()
+	if a.selection.Local != local || a.selection.Key != "editor/themes/单个 文件.ini" || a.selection.Folder {
+		t.Fatalf("wrong upload selection: %+v", a.selection)
+	}
+	if _, visible := tester.Find("上传"); !visible {
+		t.Fatal("upload confirmation not visible")
+	}
+	if _, visible := tester.Find("下载"); visible {
+		t.Fatal("download should be available after the remote object exists")
+	}
+}

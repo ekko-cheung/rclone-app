@@ -55,6 +55,10 @@ func validKey(key string) bool {
 	return true
 }
 
+func validEntryName(name string) bool {
+	return validKey(name) && !strings.ContainsAny(name, "/\\")
+}
+
 type remoteEntry struct {
 	Name  string
 	IsDir bool
@@ -98,6 +102,11 @@ func (r rcloneClient) list(ctx context.Context, bucket, prefix string) ([]remote
 	if err := json.Unmarshal(out, &entries); err != nil {
 		return nil, fmt.Errorf("无法解析 rclone 列表：%w", err)
 	}
+	sortRemoteEntries(entries)
+	return entries, nil
+}
+
+func sortRemoteEntries(entries []remoteEntry) {
 	slices.SortFunc(entries, func(a, b remoteEntry) int {
 		if a.IsDir != b.IsDir {
 			if a.IsDir {
@@ -107,7 +116,19 @@ func (r rcloneClient) list(ctx context.Context, bucket, prefix string) ([]remote
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	return entries, nil
+}
+
+func (r rcloneClient) createFolder(ctx context.Context, bucket, key string) error {
+	if err := r.connection.validate(); err != nil {
+		return err
+	}
+	if !bucketPattern.MatchString(bucket) || !validKey(key) {
+		return errors.New("无效的 R2 文件夹路径")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	_, err := r.run(ctx, "mkdir", remotePath(bucket, key, true), "--s3-directory-markers")
+	return err
 }
 
 type direction string

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +27,22 @@ type browser struct {
 	bucketList  bool
 	loaded      bool
 	listState   ui.ListState
+	makingDir   bool
+	newDir      string
+}
+
+func (b *browser) childKey(name string) string {
+	if b.prefix == "" {
+		return name
+	}
+	return b.prefix + "/" + name
+}
+
+func (b *browser) addEntry(entry remoteEntry) {
+	if !slices.Contains(b.entries, entry) {
+		b.entries = append(b.entries, entry)
+		sortRemoteEntries(b.entries)
+	}
 }
 
 type app struct {
@@ -272,6 +289,7 @@ func (a *app) browse(bucket, prefix string) {
 			b.listState = ui.ListState{}
 		}
 		b.bucket, b.prefix, b.entries, b.loaded, b.bucketList = bucket, prefix, entries, true, bucket == ""
+		b.makingDir, b.newDir = false, ""
 		if bucket != "" {
 			b.bucketInput = bucket
 		}
@@ -283,6 +301,44 @@ func (a *app) browse(bucket, prefix string) {
 func (a *app) selectRemote(key string, folder bool) {
 	a.selection = mapping{Account: a.r2.Account, Bucket: a.browser.bucket, Key: key, Folder: folder}
 	a.lastOK = nil
+}
+
+func (a *app) createFolder() {
+	b := &a.browser
+	name := strings.TrimSpace(b.newDir)
+	if !validEntryName(name) {
+		a.status("无法创建文件夹", errors.New("请输入单个文件夹名称，不能使用路径分隔符、. 或 .."))
+		return
+	}
+	entry := remoteEntry{Name: name, IsDir: true}
+	if slices.Contains(b.entries, entry) {
+		a.status("文件夹已存在 · "+name, nil)
+		b.makingDir, b.newDir = false, ""
+		return
+	}
+	client := a.client()
+	bucket, key := b.bucket, b.childKey(name)
+	startAction(a, "正在创建文件夹 · "+name, func(ctx context.Context) error {
+		return client.createFolder(ctx, bucket, key)
+	}, func(err error) {
+		if err != nil {
+			a.status("无法创建文件夹", err)
+			return
+		}
+		b.addEntry(entry)
+		b.makingDir, b.newDir = false, ""
+		a.status("文件夹已创建 · "+name, nil)
+	})
+}
+
+func (a *app) selectLocalUpload(local string) {
+	name := filepath.Base(local)
+	if !validEntryName(name) {
+		a.status("无法选择上传文件", errors.New("本地文件名无法用作 R2 对象名称"))
+		return
+	}
+	a.selectRemote(a.browser.childKey(name), false)
+	a.selection.Local = local
 }
 
 func (a *app) transfer(m mapping, d direction, draft bool) {
@@ -309,6 +365,12 @@ func (a *app) transfer(m mapping, d direction, draft bool) {
 		}
 		if draft {
 			a.lastOK = &m
+			if d == upload && !m.Folder {
+				name := path.Base(m.Key)
+				if m.Bucket == a.browser.bucket && m.Key == a.browser.childKey(name) {
+					a.browser.addEntry(remoteEntry{Name: name})
+				}
+			}
 		}
 		a.status(string(d)+"完成 · "+m.remoteLabel(), nil)
 	})

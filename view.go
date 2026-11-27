@@ -3,6 +3,7 @@ package main
 import (
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -127,7 +128,17 @@ func (a *app) remoteList(c *ui.Context) {
 				a.browse(b.bucket, parent)
 			})
 			ui.Button(c, "选当前文件夹").Disabled(a.busy).OnClick(func() { a.selectRemote(b.prefix, true) })
+			ui.Button(c, "新建文件夹").Disabled(a.busy || b.makingDir).OnClick(func() { b.makingDir = true })
+			ui.Button(c, "上传单个文件…").Disabled(a.busy).OnClick(a.chooseSingleUpload)
 		})
+		if b.makingDir {
+			ui.Row(c).Key("new-folder").AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.TextInput(c, &b.newDir).Label("新文件夹名称").Placeholder("新文件夹名称").
+					Grow(1).MinWidth(0).Disabled(a.busy).AutoFocus().OnSubmit(a.createFolder)
+				ui.PrimaryButton(c, "创建").Disabled(a.busy || strings.TrimSpace(b.newDir) == "").OnClick(a.createFolder)
+				ui.Button(c, "取消").Disabled(a.busy).OnClick(func() { b.makingDir, b.newDir = false, "" })
+			})
+		}
 	}
 	t := c.Theme()
 	if len(b.entries) == 0 {
@@ -153,10 +164,7 @@ func (a *app) remoteList(c *ui.Context) {
 						a.browse(entry.Name, "")
 						return
 					}
-					key := entry.Name
-					if b.prefix != "" {
-						key = b.prefix + "/" + key
-					}
+					key := b.childKey(entry.Name)
 					if entry.IsDir {
 						a.browse(b.bucket, key)
 					} else {
@@ -187,13 +195,29 @@ func (a *app) transferForm(c *ui.Context) {
 		})
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			disabled := a.busy || a.selection.Local == ""
-			ui.PrimaryButton(c, "下载").Disabled(disabled).OnClick(func() { a.transfer(a.selection, download, true) })
-			ui.Button(c, "上传").Disabled(disabled).OnClick(func() { a.transfer(a.selection, upload, true) })
+			canDownload := m.Folder || slices.Contains(a.browser.entries, remoteEntry{Name: path.Base(m.Key)})
+			if canDownload {
+				ui.PrimaryButton(c, "下载").Disabled(disabled).OnClick(func() { a.transfer(a.selection, download, true) })
+				ui.Button(c, "上传").Disabled(disabled).OnClick(func() { a.transfer(a.selection, upload, true) })
+			} else {
+				ui.PrimaryButton(c, "上传").Disabled(disabled).OnClick(func() { a.transfer(a.selection, upload, true) })
+			}
 			ui.Button(c, "保存到列表").Disabled(a.busy || a.stateErr != nil || !a.canSave()).
 				OnClick(func() { a.changeSaved(a.selection, false) })
 			ui.Text(c, "源端覆盖同名文件").TextColor(t.TextMuted).FontSize(12)
 		})
 	})
+}
+
+func (a *app) chooseSingleUpload() {
+	chosen, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: a.window, Title: "选择要上传的文件", ShowHiddenFiles: true,
+	})
+	if err != nil {
+		a.status("无法打开文件选择器", err)
+	} else if len(chosen) > 0 {
+		a.selectLocalUpload(chosen[0])
+	}
 }
 
 func (a *app) chooseLocal() {

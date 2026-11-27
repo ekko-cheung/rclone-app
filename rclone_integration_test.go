@@ -115,6 +115,33 @@ func TestRcloneWithLocalS3(t *testing.T) {
 	}
 	assertConfig(t, filepath.Join(bucket, "editor", "nested", "config.ini"), "update")
 	assertConfig(t, filepath.Join(bucket, "editor", "remote-only"), "keep")
+
+	const name = "空目录 + 1"
+	const key = "editor/" + name
+	if err := client.createFolder(ctx, "configs", key); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = client.list(ctx, "configs", "editor")
+	if err != nil || !slices.Contains(entries, remoteEntry{Name: name, IsDir: true}) {
+		t.Fatalf("created folder missing after relisting: %v, %v", entries, err)
+	}
+	entries, err = client.list(ctx, "configs", key)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("list new empty folder: %v, %v", entries, err)
+	}
+	only := filepath.Join(local, "新增配置.ini")
+	writeConfig(t, only, "one file")
+	writeConfig(t, filepath.Join(local, "leave-local.ini"), "local only")
+	a := app{r2: cfg, browser: browser{bucket: "configs", prefix: key}}
+	a.selectLocalUpload(only)
+	if err := client.transfer(ctx, a.selection, upload); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = client.list(ctx, "configs", key)
+	if err != nil || !slices.Equal(entries, []remoteEntry{{Name: "新增配置.ini"}}) {
+		t.Fatalf("single-file upload resulted in: %v, %v", entries, err)
+	}
+	assertConfig(t, filepath.Join(bucket, "editor", name, "新增配置.ini"), "one file")
 }
 
 func startS3(t *testing.T, bin, root string) string {
